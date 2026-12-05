@@ -40,7 +40,11 @@ func (c *App) onTerminate(f func()) {
 }
 
 func (c *App) openRepository(ctx context.Context, required bool) (repo.Repository, error) {
-	if _, err := os.Stat(c.repositoryConfigFileName()); os.IsNotExist(err) {
+	return c.openRepositoryConfig(ctx, c.repositoryConfigFileName(), required, true)
+}
+
+func (c *App) openRepositoryConfig(ctx context.Context, configFile string, required, allowInteractive bool) (repo.Repository, error) {
+	if _, err := os.Stat(configFile); os.IsNotExist(err) {
 		if !required {
 			return nil, nil
 		}
@@ -50,12 +54,12 @@ func (c *App) openRepository(ctx context.Context, required bool) (repo.Repositor
 
 	c.maybePrintUpdateNotification(ctx)
 
-	pass, err := c.getPasswordFromFlags(ctx, false, true)
+	pass, err := c.getPasswordForConfigFile(ctx, configFile, false, true, allowInteractive)
 	if err != nil {
 		return nil, errors.Wrap(err, "get password")
 	}
 
-	r, err := repo.Open(ctx, c.repositoryConfigFileName(), pass, c.optionsFromFlags(ctx))
+	r, err := repo.Open(ctx, configFile, pass, c.optionsFromFlags(ctx))
 	if os.IsNotExist(err) {
 		return nil, errors.New("not connected to a repository, use 'kopia connect'")
 	}

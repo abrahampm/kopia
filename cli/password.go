@@ -70,6 +70,33 @@ func (c *App) setPasswordFromToken(pwd string) {
 }
 
 func (c *App) getPasswordFromFlags(ctx context.Context, isCreate, allowPersistent bool) (string, error) {
+	return c.getPasswordForConfigFile(ctx, c.repositoryConfigFileName(), isCreate, allowPersistent, true)
+}
+
+func (c *App) getNonInteractivePassword(ctx context.Context, configFile string, allowPersistent bool) (string, error) {
+	if allowPersistent {
+		pass, err := c.passwordPersistenceStrategy().GetPassword(ctx, configFile)
+		if err == nil {
+			return pass, nil
+		}
+
+		if !errors.Is(err, passwordpersist.ErrPasswordNotFound) {
+			return "", errors.Wrap(err, "cannot get persistent password")
+		}
+	}
+
+	if c.password != "" {
+		return strings.TrimSpace(c.password), nil
+	}
+
+	return "", passwordpersist.ErrPasswordNotFound
+}
+
+func (c *App) getPasswordForConfigFile(ctx context.Context, configFile string, isCreate, allowPersistent, allowInteractive bool) (string, error) {
+	if !allowInteractive {
+		return c.getNonInteractivePassword(ctx, configFile, allowPersistent)
+	}
+
 	switch {
 	case c.password != "":
 		// password provided via --password flag or KOPIA_PASSWORD environment variable
@@ -79,7 +106,7 @@ func (c *App) getPasswordFromFlags(ctx context.Context, isCreate, allowPersisten
 		return askForNewRepositoryPassword(c.stdoutWriter)
 	case allowPersistent:
 		// try fetching the password from persistent storage specific to the configuration file.
-		pass, err := c.passwordPersistenceStrategy().GetPassword(ctx, c.repositoryConfigFileName())
+		pass, err := c.passwordPersistenceStrategy().GetPassword(ctx, configFile)
 		if err == nil {
 			return pass, nil
 		}

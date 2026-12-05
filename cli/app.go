@@ -116,6 +116,7 @@ type advancedAppServices interface {
 	runConnectCommandWithStorage(ctx context.Context, co *connectOptions, st blob.Storage) error
 	runConnectCommandWithStorageAndPassword(ctx context.Context, co *connectOptions, st blob.Storage, password string) error
 	openRepository(ctx context.Context, required bool) (repo.Repository, error)
+	openRepositoryConfig(ctx context.Context, configFile string, required, allowInteractive bool) (repo.Repository, error)
 	maybeInitializeUpdateCheck(ctx context.Context, co *connectOptions)
 	removeUpdateState()
 	passwordPersistenceStrategy() passwordpersist.Strategy

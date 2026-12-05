@@ -316,6 +316,10 @@ func (s *Server) taskManager() *uitask.Manager {
 	return s.taskmgr
 }
 
+func (s *Server) runningTaskCount() int {
+	return s.taskmgr.TaskSummary()["RUNNING"]
+}
+
 func (s *Server) requireAuth(checkCSRFToken csrfTokenOption, f func(ctx context.Context, rc requestContext)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		rc := s.captureRequestContext(w, r)

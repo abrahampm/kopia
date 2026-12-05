@@ -334,6 +334,30 @@ SocketMode=0666
 WantedBy=sockets.target
 ```
 
+## Managing Multiple Repositories
+
+A single `kopia server start` instance can manage multiple repositories concurrently when started with `--multi-repo` (or environment variable `KOPIA_MULTI_REPO=true`). This is particularly useful for headless and Docker deployments where you want to schedule backups to multiple targets (such as local NAS and cloud storage) and switch between them from a single Web UI.
+
+```shell
+KOPIA_MULTI_REPO=true \
+KOPIA_PERSIST_CREDENTIALS_ON_CONNECT=true \
+  kopia server start \
+    --address 0.0.0.0:51515 \
+    --server-username admin \
+    --server-password "<ui-password>"
+```
+
+### Configuration Layout and Cache Isolation
+
+* Kopia discovers the primary `--config-file` (default `repository.config`) along with any sibling `*.config` files in the same configuration directory, matching KopiaUI's convention.
+* All connected repositories remain active concurrently in the background, each running its own snapshot scheduler and maintenance tasks.
+* When a shared `--cache-directory` (or `KOPIA_CACHE_DIRECTORY`, such as `/app/cache` in Docker) is configured, secondary repositories automatically use isolated `<cache-directory>/<repo-id>` subdirectories.
+
+### Credentials and Offline Storage
+
+* To automatically reconnect multiple repositories with different passwords across server or container restarts, enable credential persistence with `KOPIA_PERSIST_CREDENTIALS_ON_CONNECT=true` (each repository's password is saved beside its `.config` file with `0600` permissions).
+* If credentials are not persisted or an individual repository's storage is temporarily offline during startup, the server and Web UI still start normally. Locked repositories can be unlocked from the Web UI, and offline repositories can be reconnected manually (or retried automatically in the background when `--async-repo-connect` is enabled).
+
 ## Kopia v0.8 usage notes
 
 ### Configuring Allowed Users

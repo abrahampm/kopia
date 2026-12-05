@@ -40,6 +40,7 @@ type commandServerStart struct {
 	serverStartUI         bool
 	serverStartGRPC       bool
 	serverStartControlAPI bool
+	multiRepo             bool
 
 	serverStartRefreshInterval time.Duration
 	serverStartInsecure        bool
@@ -134,6 +135,7 @@ func (c *commandServerStart) setup(svc advancedAppServices, parent commandParent
 	cmd.Flag("shutdown-grace-period", "Grace period for shutting down the server").Default("5s").DurationVar(&c.shutdownGracePeriod)
 
 	cmd.Flag("kopiaui-notifications", "Enable notifications to be printed to stdout for KopiaUI").BoolVar(&c.kopiauiNotifications)
+	cmd.Flag("multi-repo", "Enable managing multiple repositories in the configuration directory").Envar(svc.EnvName("KOPIA_MULTI_REPO")).BoolVar(&c.multiRepo)
 
 	c.sf.setup(svc, cmd)
 	c.co.setup(svc, cmd)
@@ -179,21 +181,8 @@ func (c *commandServerStart) serverStartOptions(ctx context.Context) (*server.Op
 	}, nil
 }
 
-func (c *commandServerStart) initRepositoryPossiblyAsync(ctx context.Context, srv *server.Server) error {
-	initialize := func(ctx context.Context) (repo.Repository, error) {
-		return c.svc.openRepository(ctx, false)
-	}
-
-	if c.asyncRepoConnect {
-		// retry initialization indefinitely
-		initialize = server.RetryInitRepository(initialize)
-	}
-
-	if _, err := srv.InitRepositoryAsync(ctx, "Open", initialize, !c.asyncRepoConnect); err != nil {
-		return errors.Wrap(err, "unable to initialize repository")
-	}
-
-	return nil
+func (c *commandServerStart) openRepositoryForConfigFile(ctx context.Context, configFile string) (repo.Repository, error) {
+	return c.svc.openRepositoryConfig(ctx, configFile, false, !c.multiRepo)
 }
 
 func (c *commandServerStart) run(ctx context.Context) (reterr error) {
@@ -211,21 +200,23 @@ func (c *commandServerStart) run(ctx context.Context) (reterr error) {
 		return err
 	}
 
-	srv, err := server.New(ctx, opts)
+	mgr, err := server.NewManager(ctx, opts, c.multiRepo, c.openRepositoryForConfigFile)
 	if err != nil {
 		return errors.Wrap(err, "unable to initialize server")
 	}
 
-	if err = c.initRepositoryPossiblyAsync(ctx, srv); err != nil {
+	if err = mgr.InitRepositories(ctx, c.asyncRepoConnect); err != nil {
 		return errors.Wrap(err, "unable to initialize repository")
 	}
 
 	defer func() {
-		// cleanup: disconnect repository
-		if err := srv.SetRepository(ctx, nil); err != nil {
+		// cleanup: disconnect all managed repositories
+		if err := mgr.Close(ctx); err != nil {
 			reterr = stderrors.Join(reterr, errors.Wrap(err, "error disconnecting repository"))
 		}
 	}()
+
+	srv := mgr.DefaultServer()
 
 	httpServer := &http.Server{
 		ReadHeaderTimeout: 15 * time.Second, //nolint:mnd
@@ -270,7 +261,7 @@ func (c *commandServerStart) run(ctx context.Context) (reterr error) {
 
 	m := mux.NewRouter()
 
-	c.setupHandlers(srv, m)
+	c.setupHandlers(mgr, m)
 
 	// init prometheus after adding interceptors that require credentials, so that this
 	// handler can be called without auth
@@ -295,7 +286,7 @@ func (c *commandServerStart) run(ctx context.Context) (reterr error) {
 		}()
 	}
 
-	onExternalConfigReloadRequest(srv.Refresh)
+	onExternalConfigReloadRequest(mgr.Refresh)
 
 	// enable notification to be printed to stderr where KopiaUI will pick it up
 	if c.kopiauiNotifications {
@@ -314,20 +305,18 @@ func shutdownHTTPServer(ctx context.Context, httpServer *http.Server) {
 	}
 }
 
-func (c *commandServerStart) setupHandlers(srv *server.Server, m *mux.Router) {
-	if c.serverStartControlAPI {
-		srv.SetupControlAPIHandlers(m)
-	}
+func (c *commandServerStart) setupHandlers(mgr *server.Manager, m *mux.Router) {
+	var staticFS http.FileSystem
 
 	if c.serverStartUI {
-		srv.SetupHTMLUIAPIHandlers(m)
-
 		if c.serverStartHTMLPath != "" {
-			srv.ServeStaticFiles(m, http.Dir(c.serverStartHTMLPath))
+			staticFS = http.Dir(c.serverStartHTMLPath)
 		} else {
-			srv.ServeStaticFiles(m, server.AssetFile())
+			staticFS = server.AssetFile()
 		}
 	}
+
+	mgr.SetupHandlers(m, c.serverStartControlAPI, c.serverStartUI, staticFS)
 }
 
 func initPrometheus(m *mux.Router) {

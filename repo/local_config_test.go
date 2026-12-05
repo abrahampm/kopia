@@ -66,6 +66,37 @@ func TestLocalConfig_notFound(t *testing.T) {
 	}
 }
 
+func TestLocalConfig_cacheDirEnvOverridePreservesSubdirectory(t *testing.T) {
+	td := testutil.TempDirectory(t)
+	baseCache := filepath.Join(td, "cache")
+	subCache := filepath.Join(baseCache, "cloud-b2")
+	externalCache := filepath.Join(td, "other-cache")
+
+	t.Setenv("KOPIA_CACHE_DIRECTORY", baseCache)
+
+	subCfgFile := filepath.Join(td, "cloud-b2.config")
+	require.NoError(t, (&LocalConfig{
+		Caching: &content.CachingOptions{
+			CacheDirectory: subCache,
+		},
+	}).writeToFile(subCfgFile))
+
+	loadedSub, err := LoadConfigFromFile(subCfgFile)
+	require.NoError(t, err)
+	require.Equal(t, subCache, loadedSub.Caching.CacheDirectory)
+
+	extCfgFile := filepath.Join(td, "repository.config")
+	require.NoError(t, (&LocalConfig{
+		Caching: &content.CachingOptions{
+			CacheDirectory: externalCache,
+		},
+	}).writeToFile(extCfgFile))
+
+	loadedExt, err := LoadConfigFromFile(extCfgFile)
+	require.NoError(t, err)
+	require.Equal(t, baseCache, loadedExt.Caching.CacheDirectory)
+}
+
 func mustParseJSONFile(t *testing.T, fname string, o any) {
 	t.Helper()
 

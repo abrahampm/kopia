@@ -345,6 +345,24 @@ func connectAPIServerAndOpen(ctx context.Context, si *repo.APIServerInfo, passwo
 	return repo.Open(ctx, opts.ConfigFile, password, nil)
 }
 
+func openExistingConfig(ctx context.Context, configFile, password string, opts *Options) (repo.Repository, error) {
+	rep, err := repo.Open(ctx, configFile, password, nil)
+	if err != nil {
+		//nolint:wrapcheck
+		return nil, err
+	}
+
+	if err := passwordpersist.OnSuccess(ctx, nil, opts.PasswordPersist, configFile, password); err != nil {
+		if cerr := rep.Close(ctx); cerr != nil {
+			userLog(ctx).Errorf("unable to close repository after password persist error: %v", cerr)
+		}
+
+		return nil, errors.Wrap(err, "error persisting password")
+	}
+
+	return rep, nil
+}
+
 func connectAndOpen(ctx context.Context, conn blob.ConnectionInfo, password string, connectOpts *repo.ConnectOptions, opts *Options) (repo.Repository, error) {
 	st, err := blob.NewStorage(ctx, conn, false)
 	if err != nil {

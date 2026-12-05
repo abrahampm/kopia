@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/pkg/errors"
@@ -148,9 +149,12 @@ func LoadConfigFromFile(fileName string) (*LocalConfig, error) {
 			lc.Caching.CacheDirectory = filepath.Join(filepath.Dir(fileName), lc.Caching.CacheDirectory)
 		}
 
-		// override cache directory from the environment variable.
+		// override cache directory from the environment variable unless the config already points
+		// to a dedicated subdirectory under KOPIA_CACHE_DIRECTORY (e.g., per-repository cache in multi-repo mode).
 		if cd := os.Getenv("KOPIA_CACHE_DIRECTORY"); cd != "" && ospath.IsAbs(cd) {
-			lc.Caching.CacheDirectory = cd
+			if !isCacheSubdirectory(cd, lc.Caching.CacheDirectory) {
+				lc.Caching.CacheDirectory = cd
+			}
 		}
 	}
 
@@ -159,4 +163,17 @@ func LoadConfigFromFile(fileName string) (*LocalConfig, error) {
 	}
 
 	return &lc, nil
+}
+
+func isCacheSubdirectory(parent, child string) bool {
+	if child == "" {
+		return false
+	}
+
+	rel, err := filepath.Rel(parent, child)
+	if err != nil {
+		return false
+	}
+
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
