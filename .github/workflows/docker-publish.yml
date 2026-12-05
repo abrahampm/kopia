@@ -1,0 +1,134 @@
+name: Build and Publish Docker Image
+
+on:
+  push:
+    branches:
+      - docker-release
+    tags:
+      - v*
+  workflow_dispatch:
+    inputs:
+      htmlui_ref:
+        description: "Branch or tag of abrahampm/kopia-htmlui to embed"
+        required: false
+        default: "feat/multi-repo-ui"
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout kopia
+        uses: actions/checkout@v4
+        with:
+          path: kopia
+
+      - name: Checkout kopia-htmlui
+        uses: actions/checkout@v4
+        with:
+          repository: abrahampm/kopia-htmlui
+          ref: ${{ inputs.htmlui_ref || 'feat/multi-repo-ui' }}
+          path: kopia-htmlui
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: kopia-htmlui/package-lock.json
+
+      - name: Build kopia-htmlui
+        working-directory: kopia-htmlui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Stage local htmluibuild module
+        run: |
+          mkdir -p htmluibuild
+          cp -r kopia-htmlui/build htmluibuild/build
+          cat <<'EOF' > htmluibuild/go.mod
+          module github.com/kopia/htmluibuild
+
+          go 1.21
+          EOF
+          cat <<'EOF' > htmluibuild/htmlui.go
+          package htmluibuild
+
+          import (
+          	"embed"
+          	"io/fs"
+          	"net/http"
+          )
+
+          //go:embed build
+          var data embed.FS
+
+          // AssetFile returns an http.FileSystem backed by embedded UI assets.
+          func AssetFile() http.FileSystem {
+          	f, err := fs.Sub(data, "build")
+          	if err != nil {
+          		panic("could not embed htmlui")
+          	}
+
+          	return http.FS(f)
+          }
+          EOF
+          cat <<'EOF' > local-release.work
+          go 1.27
+
+          use ./kopia
+
+          replace github.com/kopia/htmluibuild => ./htmluibuild
+          EOF
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: kopia/go.mod
+
+      - name: Build kopia (linux/amd64) and fetch rclone
+        working-directory: kopia
+        run: |
+          mkdir -p tools/docker/bin-amd64
+          SHORT_SHA="${GITHUB_SHA::7}"
+          VERSION="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
+            VERSION="0.0.0-multirepo-${SHORT_SHA}"
+          fi
+          GOWORK="${GITHUB_WORKSPACE}/local-release.work" \
+            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+            go build -buildvcs=false \
+              -ldflags="-s -w -X github.com/kopia/kopia/repo.BuildVersion=${VERSION} -X github.com/kopia/kopia/repo.BuildInfo=abrahampm/kopia@${SHORT_SHA}" \
+              -o tools/docker/bin-amd64/kopia .
+          go run ./tools/gettool --tool rclone:1.68.2 --output-dir tools/docker/bin-amd64
+          chmod 0755 tools/docker/bin-amd64/kopia tools/docker/bin-amd64/rclone
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push Docker image (linux/amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: kopia/tools/docker
+          file: kopia/tools/docker/Dockerfile
+          platforms: linux/amd64
+          push: true
+          labels: |
+            org.opencontainers.image.source=https://github.com/abrahampm/kopia
+            org.opencontainers.image.description=Kopia with multi-repository server and Web UI support
+          tags: |
+            ghcr.io/abrahampm/kopia:latest
+            ghcr.io/abrahampm/kopia:${{ github.ref_type == 'tag' && github.ref_name || format('sha-{0}', github.sha) }}
